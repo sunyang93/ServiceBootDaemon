@@ -1,0 +1,24 @@
+[Unit]
+Description=ServiceBootDaemon Worker Service
+After=network.target
+
+[Service]
+Type=notify
+WorkingDirectory=/opt/servicebootdaemon
+ExecStart=/opt/servicebootdaemon/ServiceBootDaemon
+Restart=always
+RestartSec=5
+User=servicebootdaemon
+Group=servicebootdaemon
+
+# 环境变量（按需修改）
+# Environment=DOTNET_ENVIRONMENT=Production
+
+# 基础安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

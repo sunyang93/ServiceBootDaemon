@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="ServiceBootDaemon/ServiceBootDaemon.csproj" />
+  <Project Path="ServiceManagement/ServiceManagement.csproj" />
+</Solution>
