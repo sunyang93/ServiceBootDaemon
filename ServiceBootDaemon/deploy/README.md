@@ -38,6 +38,10 @@ Linux systemd（`Microsoft.Extensions.Hosting.Systemd`）：
 "ServiceMonitor": {
   "CheckIntervalSeconds": 15
 },
+"Zenoh": {
+  "KeyExpression": "service/boot/config",
+  "ConfigJson": null
+},
 "ServiceManagement": {
   "Windows": {
     "Name": "ServiceBootDaemon",
@@ -90,6 +94,11 @@ Worker 按 `PollIntervalSeconds`（默认 30 秒）周期列出 `{Prefix}/` 下�
 通过 `ServiceManager` 检查当前平台配置的服务状态：服务未安装时按当前配置创建并启动，
 已安装但不是运行状态时自动启动，服务运行正常时不执行操作。巡检与版本更新操作会串行执行，
 避免同时删除/创建/启动服务产生竞争。
+
+`ConfigQueryableWorker` 使用 `ZenohDotNet.Client` 打开 Zenoh Session，并声明 key 为
+`Zenoh:KeyExpression`（默认 `service/boot/config`）的 Queryable；每次收到查询时会读取
+当前目录下 `appsettings.json` 的最新内容并应答。`Zenoh:ConfigJson` 可填写 Zenoh 的 JSON
+配置字符串（例如指定连接端点），为空时使用 Zenoh 默认配置；Session 打开失败时每 5 秒重试。
 单次查询超过 `QueryTimeoutSeconds`（默认 10 秒）、单次下载超过
 `DownloadTimeoutSeconds`（默认 300 秒）会被取消并放弃本次操作，不自动重试，等待下一个查询周期。
 

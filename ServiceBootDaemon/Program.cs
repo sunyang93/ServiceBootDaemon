@@ -90,12 +90,19 @@ namespace ServiceBootDaemon
                 .Validate(o => o.CheckIntervalSeconds > 0, "ServiceMonitor:CheckIntervalSeconds 必须大于 0")
                 .ValidateOnStart();
 
+            builder.Services
+                .AddOptions<ZenohOptions>()
+                .Bind(builder.Configuration.GetSection(ZenohOptions.SectionName))
+                .Validate(o => !string.IsNullOrWhiteSpace(o.KeyExpression), "Zenoh:KeyExpression 不能为空")
+                .ValidateOnStart();
+
             builder.Services.AddSingleton<S3ObjectLocator>();
             builder.Services.AddSingleton<S3ObjectDownloader>();
             builder.Services.AddSingleton<ArchiveExtractor>();
             builder.Services.AddSingleton<ServiceInstaller>();
             builder.Services.AddHostedService<PackageCheckWorker>();
             builder.Services.AddHostedService<ServiceMonitorWorker>();
+            builder.Services.AddHostedService<ConfigQueryableWorker>();
 
             var host = builder.Build();
             host.Run();
