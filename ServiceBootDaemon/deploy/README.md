@@ -42,6 +42,8 @@ Linux systemd（`Microsoft.Extensions.Hosting.Systemd`）：
 },
 "Zenoh": {
   "KeyExpression": "service/boot/config",
+  "ProcessInfoKeyExpression": "service/boot/process",
+  "LivelinessKeyExpression": "service/boot/alive",
   "ConfigJson": null
 },
 "ServiceManagement": {
@@ -80,7 +82,7 @@ Linux systemd（`Microsoft.Extensions.Hosting.Systemd`）：
 字段与 `ServiceManager` 项目的 `ServiceCreateOptions` 对应。Windows 的
 `Password` 等敏感信息建议通过环境变量（如 `ServiceManagement__Windows__Password`）注入。
 
-Worker 按 `PollIntervalSeconds`（默认 30 秒）周期列出 `{Prefix}/` 下的直接对象，
+`PackageMonitorWorker` 按 `PollIntervalSeconds`（默认 30 秒）周期列出 `{Prefix}/` 下的直接对象，
 按 `{Prefix}/{版本}.{zip|7z}` 命名规则中的语义化版本取最高版本的一个对象；
 同一版本同时存在 zip 和 7z 时优先 zip。查询到的对象会下载到 `Package:Directory`
 指定的本地目录（默认项目/发布目录下的 `Package` 文件夹）。下载成功后会在该目录写入
@@ -102,10 +104,21 @@ Worker 按 `PollIntervalSeconds`（默认 30 秒）周期列出 `{Prefix}/` 下�
 已安装但不是运行状态时自动启动，服务运行正常时不执行操作。巡检与版本更新操作会串行执行，
 避免同时删除/创建/启动服务产生竞争。
 
-`ConfigQueryableWorker` 使用 `ZenohDotNet.Client` 打开 Zenoh Session，并声明 key 为
-`Zenoh:KeyExpression`（默认 `service/boot/config`）的 Queryable；每次收到查询时会读取
-当前目录下 `appsettings.json` 的最新内容并应答。`Zenoh:ConfigJson` 可填写 Zenoh 的 JSON
-配置字符串（例如指定连接端点），为空时使用 Zenoh 默认配置；Session 打开失败时每 5 秒重试。
+`ZenohQueryableWorker` 使用 `ZenohDotNet.Client` 打开 Zenoh Session，并声明以下资源：
+
+- key 为 `Zenoh:KeyExpression`（默认 `service/boot/config`）的 Queryable；每次收到查询时读取
+  当前目录下 `appsettings.json` 的最新内容并应答。
+- key 为 `Zenoh:ProcessInfoKeyExpression`（默认 `service/boot/process`）的 Queryable；返回当前
+  进程信息 JSON（进程 ID、名称、可执行文件路径、命令行、启动时间、运行时长、内存占用、线程数、
+  CPU 时间、操作系统/架构、运行时版本等），使用 `System.Diagnostics.Process`、`Environment`
+  和 `RuntimeInformation` 实现，兼容 Windows 与 Linux，平台不支持的指标返回 `null`。
+- key 为 `Zenoh:LivelinessKeyExpression`（默认 `service/boot/alive`）的 LivelinessToken，
+  Session 存活期间表示服务在线，进程退出或 Session 释放时自动撤销。
+
+三个资源共享同一个 Zenoh Session；上述 Zenoh 配置项也都可以通过环境变量覆盖（例如
+`Zenoh__KeyExpression`、`Zenoh__ProcessInfoKeyExpression`、`Zenoh__LivelinessKeyExpression`）。
+`Zenoh:ConfigJson` 可填写 Zenoh 的 JSON 配置字符串（例如指定连接端点），为空时使用 Zenoh
+默认配置；Session 打开失败时每 5 秒重试。
 单次查询超过 `QueryTimeoutSeconds`（默认 10 秒）、单次下载超过
 `DownloadTimeoutSeconds`（默认 300 秒）会被取消并放弃本次操作，不自动重试，等待下一个查询周期。
 S3 查询或下载连续失败（包含超时）达到 `CircuitBreakerFailureThreshold`（默认 3 次）后，

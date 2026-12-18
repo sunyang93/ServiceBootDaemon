@@ -5,8 +5,8 @@ using ServiceBootDaemon.Services;
 
 namespace ServiceBootDaemon
 {
-    public class PackageCheckWorker(
-        ILogger<PackageCheckWorker> logger,
+    public class PackageMonitorWorker(
+        ILogger<PackageMonitorWorker> logger,
         S3ObjectLocator objectLocator,
         S3ObjectDownloader objectDownloader,
         ArchiveExtractor archiveExtractor,

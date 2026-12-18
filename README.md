@@ -1,6 +1,6 @@
 # ServiceBootDaemon
 
-`ServiceBootDaemon` 是一个基于 .NET 10 的后台 Worker 服务，用于从 S3 兼容对象存储（RustFS、MinIO 等）自动发现、下载并部署最新版本的业务服务，同时提供系统服务巡检、部署失败回滚、部署版本记录和 Zenoh 配置查询能力。
+`ServiceBootDaemon` 是一个基于 .NET 10 的后台 Worker 服务，用于从 S3 兼容对象存储（RustFS、MinIO 等）自动发现、下载并部署最新版本的业务服务，同时提供 S3 熔断、系统服务巡检、部署失败回滚、部署版本记录，以及 Zenoh 配置查询、进程信息查询和在线状态（Liveliness）能力。
 
 项目可作为普通控制台程序运行，也可注册为 Windows 服务或 Linux systemd 服务。
 
@@ -30,9 +30,10 @@
 - **服务状态巡检**
   - `ServiceMonitorWorker` 定时通过 `ServiceManager` 检查服务状态
   - 服务未安装时按当前配置创建并启动；已安装但未运行时自动启动
-- **Zenoh 配置查询**
-  - `ConfigQueryableWorker` 声明 key 为 `service/boot/config` 的 Queryable
-  - 每次查询返回当前 `appsettings.json` 的最新内容
+- **Zenoh 配置查询、进程信息查询与服务在线状态**
+  - `ZenohQueryableWorker` 声明 key 为 `service/boot/config`（可在 `Zenoh:KeyExpression` 配置）的 Queryable，每次查询返回当前 `appsettings.json` 的最新内容
+  - 声明 key 为 `service/boot/process`（可在 `Zenoh:ProcessInfoKeyExpression` 配置）的 Queryable，返回当前进程 JSON 信息，兼容 Windows 和 Linux
+  - 在同一 Session 上声明 `Zenoh:LivelinessKeyExpression`（默认 `service/boot/alive`）的 LivelinessToken，Session 存活期间表示服务在线，退出或释放时自动撤销
 - **跨平台托管**
   - Windows：`WindowsServiceLifetime`，日志写入 Windows 事件日志
   - Linux：`SystemdLifetime`，日志写入 systemd journal
@@ -43,9 +44,9 @@
 ```text
 ServiceBootDaemon/
 ├─ ServiceBootDaemon/              # Worker 主程序
-│  ├─ PackageCheckWorker.cs        # S3 查询、下载、解压与部署流程
+│  ├─ PackageMonitorWorker.cs      # S3 查询、下载、解压与部署流程
 │  ├─ ServiceMonitorWorker.cs      # 目标服务状态巡检
-│  ├─ ConfigQueryableWorker.cs     # Zenoh 配置查询 Queryable
+│  ├─ ZenohQueryableWorker.cs      # Zenoh 配置/进程信息查询与 LivelinessToken
 │  ├─ Options/                     # 配置选项
 │  ├─ Services/                    # S3、解压、服务安装、熔断器等实现
 │  ├─ Package/                     # 默认下载目录
@@ -80,10 +81,13 @@ ServiceBootDaemon/
 ```
 
 - `AccessKey` 与 `SecretKey` 必须同时配置或同时留空
+- 使用 `S3:Region` 作为签名区域（`AuthenticationRegion`），配合 `ServiceUrl` 和 `ForcePathStyle` 访问 S3 兼容服务；不要再同时配置 AWS 官方 `RegionEndpoint`，否则可能被覆盖并请求到 AWS 官方 S3
 - 对象键格式：`{Prefix}/{Version}.{zip|7z}`
 - 版本号必须符合严格 SemVer 2.0.0，例如 `1.0.2`、`2.0.0-rc.1+build.5`
 - 单次查询/下载超时会放弃本次操作，等待下个查询周期，不自动重试
-- S3 连续失败达到 `CircuitBreakerFailureThreshold` 后熔断 `CircuitBreakerOpenSeconds` 秒
+- S3 查询或下载连续失败（包含超时）达到 `CircuitBreakerFailureThreshold` 后熔断 `CircuitBreakerOpenSeconds` 秒；冷却结束后进行一次半开探测，成功关闭熔断器，失败重新熔断
+- 解压或服务安装失败不计入 S3 熔断失败次数
+- 敏感配置建议通过环境变量注入：`S3__AccessKey`、`S3__SecretKey`、`ServiceManagement__Windows__Password` 等
 
 ### 下载与解压目录
 
@@ -118,19 +122,59 @@ ServiceBootDaemon/
 
 服务更新与巡检操作通过信号量串行执行，避免相互竞争。
 
-### Zenoh 配置查询
+### Zenoh 查询与服务在线状态
 
 ```json
 "Zenoh": {
   "KeyExpression": "service/boot/config",
+  "ProcessInfoKeyExpression": "service/boot/process",
+  "LivelinessKeyExpression": "service/boot/alive",
   "ConfigJson": null
 }
 ```
 
-- `KeyExpression`：Queryable 的 key，默认 `service/boot/config`
-- `ConfigJson`：可选 Zenoh JSON 配置字符串；为空时使用 Zenoh 默认配置
-- 收到查询时读取 `appsettings.json` 当前内容并应答
+| 用途 | 配置项 | 默认 key | 类型 | 返回内容 |
+| --- | --- | --- | --- | --- |
+| 配置查询 | `Zenoh:KeyExpression` | `service/boot/config` | Queryable | 当前 `appsettings.json` 原文 |
+| 进程信息查询 | `Zenoh:ProcessInfoKeyExpression` | `service/boot/process` | Queryable | 当前进程信息 JSON |
+| 服务在线状态 | `Zenoh:LivelinessKeyExpression` | `service/boot/alive` | LivelinessToken | 存活令牌，无查询负载 |
+
+说明：
+
+- `Zenoh:ConfigJson`：可选 Zenoh JSON 配置字符串（例如指定连接端点）；为空时使用 Zenoh 默认配置
+- 配置查询每次收到查询时读取 `appsettings.json` 最新内容并同步应答
+- 三个资源共享同一个 Zenoh Session；Session 存活期间 LivelinessToken 保持有效，进程退出或 Session 释放时自动撤销
 - Zenoh Session 打开或运行失败时每 5 秒重试
+- 可通过环境变量覆盖配置，例如 `Zenoh__ConfigJson`、`Zenoh__ProcessInfoKeyExpression`
+
+进程信息查询返回示例：
+
+```json
+{
+  "processId": 12345,
+  "processName": "ServiceBootDaemon",
+  "executablePath": "C:\\Program Files\\ServiceBootDaemon\\ServiceBootDaemon.exe",
+  "commandLine": "\"C:\\Program Files\\ServiceBootDaemon\\ServiceBootDaemon.exe\"",
+  "machineName": "EDGE-01",
+  "userName": "SYSTEM",
+  "startTimeUtc": "2026-12-18T08:00:00Z",
+  "uptimeSeconds": 3600.5,
+  "workingSetBytes": 52428800,
+  "privateMemoryBytes": 33554432,
+  "threadCount": 12,
+  "totalProcessorTimeSeconds": 1.25,
+  "operatingSystem": "Microsoft Windows 10.0.26100",
+  "osArchitecture": "X64",
+  "processArchitecture": "X64",
+  "frameworkDescription": ".NET 10.0.0",
+  "processorCount": 8,
+  "is64BitProcess": true
+}
+```
+
+- 字段包括：`processId`、`processName`、`executablePath`、`commandLine`、`machineName`、`userName`、`startTimeUtc`、`uptimeSeconds`、`workingSetBytes`、`privateMemoryBytes`、`threadCount`、`totalProcessorTimeSeconds`、`operatingSystem`、`osArchitecture`、`processArchitecture`、`frameworkDescription`、`processorCount`、`is64BitProcess`
+- 基于 `System.Diagnostics.Process`、`Environment` 和 `RuntimeInformation` 获取，兼容 Windows 和 Linux；平台不支持或无法读取的指标返回 `null`
+- 回调内同步读取并应答，避免 Zenoh `Query` 在回调结束后失效
 
 ### 服务管理
 

@@ -95,7 +95,9 @@ namespace ServiceBootDaemon
             builder.Services
                 .AddOptions<ZenohOptions>()
                 .Bind(builder.Configuration.GetSection(ZenohOptions.SectionName))
-                .Validate(o => !string.IsNullOrWhiteSpace(o.KeyExpression), "Zenoh:KeyExpression 不能为空")
+                .Validate(o => !string.IsNullOrWhiteSpace(o.AppSettingKeyExpression), "Zenoh:KeyExpression 不能为空")
+                .Validate(o => !string.IsNullOrWhiteSpace(o.ProcessInfoKeyExpression), "Zenoh:ProcessInfoKeyExpression 不能为空")
+                .Validate(o => !string.IsNullOrWhiteSpace(o.LivelinessKeyExpression), "Zenoh:LivelinessKeyExpression 不能为空")
                 .ValidateOnStart();
 
             builder.Services.AddSingleton<S3ObjectLocator>();
@@ -103,9 +105,9 @@ namespace ServiceBootDaemon
             builder.Services.AddSingleton<S3CircuitBreaker>();
             builder.Services.AddSingleton<ArchiveExtractor>();
             builder.Services.AddSingleton<ServiceInstaller>();
-            builder.Services.AddHostedService<PackageCheckWorker>();
+            builder.Services.AddHostedService<PackageMonitorWorker>();
             builder.Services.AddHostedService<ServiceMonitorWorker>();
-            builder.Services.AddHostedService<ConfigQueryableWorker>();
+            builder.Services.AddHostedService<ZenohQueryableWorker>();
 
             var host = builder.Build();
             host.Run();
