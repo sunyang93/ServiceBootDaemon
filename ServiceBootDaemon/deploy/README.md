@@ -27,7 +27,9 @@ Linux systemd（`Microsoft.Extensions.Hosting.Systemd`）：
   "ForcePathStyle": true,
   "PollIntervalSeconds": 30,
   "QueryTimeoutSeconds": 10,
-  "DownloadTimeoutSeconds": 300
+  "DownloadTimeoutSeconds": 300,
+  "CircuitBreakerFailureThreshold": 3,
+  "CircuitBreakerOpenSeconds": 60
 },
 "Package": {
   "Directory": "Package"
@@ -90,6 +92,11 @@ Worker 按 `PollIntervalSeconds`（默认 30 秒）周期列出 `{Prefix}/` 下�
 （Windows 为 `.exe`，Linux 为 ELF/脚本并在需要时补充执行权限），将完整路径写回
 `appsettings.json` 当前系统对应节点的 `ServiceManagement:Windows|Linux:BinaryPath`，
 然后通过 `ServiceManager` 按该节点配置创建当前系统服务（若服务已存在会先删除，再重新创建）。
+如果删除旧服务、创建新服务或启动新服务失败，会自动回滚到更新前的版本：恢复
+`appsettings.json` 与内存配置中的旧 `BinaryPath`，并删除/重建、启动旧版本服务；
+若找不到旧版本可执行文件或回滚本身也失败，会记录错误日志。
+`Package:Directory` 下的 `.deployed-version` 文件记录当前已成功部署的服务版本号：
+只有服务创建并启动成功后才会把新版本号写入该文件，安装失败并回滚时保持旧记录不变。
 同时 `ServiceMonitorWorker` 会按 `ServiceMonitor:CheckIntervalSeconds`（默认 15 秒）周期巡检，
 通过 `ServiceManager` 检查当前平台配置的服务状态：服务未安装时按当前配置创建并启动，
 已安装但不是运行状态时自动启动，服务运行正常时不执行操作。巡检与版本更新操作会串行执行，
@@ -101,6 +108,10 @@ Worker 按 `PollIntervalSeconds`（默认 30 秒）周期列出 `{Prefix}/` 下�
 配置字符串（例如指定连接端点），为空时使用 Zenoh 默认配置；Session 打开失败时每 5 秒重试。
 单次查询超过 `QueryTimeoutSeconds`（默认 10 秒）、单次下载超过
 `DownloadTimeoutSeconds`（默认 300 秒）会被取消并放弃本次操作，不自动重试，等待下一个查询周期。
+S3 查询或下载连续失败（包含超时）达到 `CircuitBreakerFailureThreshold`（默认 3 次）后，
+`S3CircuitBreaker` 会打开熔断器并跳过后续查询 `CircuitBreakerOpenSeconds`（默认 60 秒）；
+冷却结束后允许一次半开探测，成功则关闭熔断器并清零失败计数，失败则重新打开。解压或创建服务
+失败不计入 S3 熔断失败次数。
 
 ## Windows
 

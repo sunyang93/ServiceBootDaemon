@@ -33,6 +33,8 @@ namespace ServiceBootDaemon
                 .Validate(o => o.PollIntervalSeconds > 0, "S3:PollIntervalSeconds 必须大于 0")
                 .Validate(o => o.QueryTimeoutSeconds > 0, "S3:QueryTimeoutSeconds 必须大于 0")
                 .Validate(o => o.DownloadTimeoutSeconds > 0, "S3:DownloadTimeoutSeconds 必须大于 0")
+                .Validate(o => o.CircuitBreakerFailureThreshold > 0, "S3:CircuitBreakerFailureThreshold 必须大于 0")
+                .Validate(o => o.CircuitBreakerOpenSeconds > 0, "S3:CircuitBreakerOpenSeconds 必须大于 0")
                 .Validate(
                     o => string.IsNullOrWhiteSpace(o.AccessKey) == string.IsNullOrWhiteSpace(o.SecretKey),
                     "S3:AccessKey 与 S3:SecretKey 必须同时配置")
@@ -98,6 +100,7 @@ namespace ServiceBootDaemon
 
             builder.Services.AddSingleton<S3ObjectLocator>();
             builder.Services.AddSingleton<S3ObjectDownloader>();
+            builder.Services.AddSingleton<S3CircuitBreaker>();
             builder.Services.AddSingleton<ArchiveExtractor>();
             builder.Services.AddSingleton<ServiceInstaller>();
             builder.Services.AddHostedService<PackageCheckWorker>();

@@ -19,12 +19,16 @@ namespace ServiceBootDaemon.Services
         // 更新流程与巡检流程可能同时操作同一个服务，串行化避免删除/创建/启动相互干扰。
         private readonly SemaphoreSlim serviceOperationLock = new(1, 1);
 
-        public async Task EnsureServiceCreatedAsync(string version, CancellationToken cancellationToken)
+        public async Task<bool> EnsureServiceCreatedAsync(
+            string version,
+            string? previousVersion,
+            CancellationToken cancellationToken)
         {
             await serviceOperationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await EnsureServiceCreatedCoreAsync(version, cancellationToken).ConfigureAwait(false);
+                return await EnsureServiceCreatedCoreAsync(version, previousVersion, cancellationToken)
+                    .ConfigureAwait(false);
             }
             finally
             {
@@ -32,13 +36,16 @@ namespace ServiceBootDaemon.Services
             }
         }
 
-        private async Task EnsureServiceCreatedCoreAsync(string version, CancellationToken cancellationToken)
+        private async Task<bool> EnsureServiceCreatedCoreAsync(
+            string version,
+            string? previousVersion,
+            CancellationToken cancellationToken)
         {
             var extractDirectory = archiveExtractor.ResolveExtractDirectory(version);
             if (!Directory.Exists(extractDirectory))
             {
                 logger.LogWarning("解压目录不存在，无法查找可执行文件: {Directory}", extractDirectory);
-                return;
+                return false;
             }
 
             var platformOptions = managementOptions.Value.GetForCurrentPlatform();
@@ -50,13 +57,19 @@ namespace ServiceBootDaemon.Services
                 logger.LogWarning(
                     "未在解压目录中找到可执行文件，跳过更新 BinaryPath 与创建服务: Directory={Directory}",
                     extractDirectory);
-                return;
+                return false;
             }
 
             if (!isWindows)
             {
                 EnsureExecutablePermission(executablePath);
             }
+
+            // 在修改配置前记录可用于回滚的上一个版本可执行文件。
+            string? rollbackBinaryPath = ResolveRollbackBinaryPath(
+                platformOptions,
+                previousVersion,
+                isWindows);
 
             WriteBinaryPathToAppSettings(executablePath);
             // 同步更新当前进程内存中的配置，保证本次创建服务使用新的路径。
@@ -98,6 +111,8 @@ namespace ServiceBootDaemon.Services
 
                     logger.LogInformation("服务 '{Name}' 已启动。", created.Name);
                 }
+
+                return true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -107,8 +122,143 @@ namespace ServiceBootDaemon.Services
             {
                 logger.LogError(
                     ex,
-                    "创建或启动服务 '{Name}' 失败（Windows 需要管理员权限，Linux 需要 root 或可用的 systemd 会话）",
+                    "创建或启动服务 '{Name}' 失败（Windows 需要管理员权限，Linux 需要 root 或可用的 systemd 会话），开始回滚到上一个版本",
                     createOptions.Name);
+
+                await RollbackServiceAsync(
+                        serviceManager,
+                        platformOptions,
+                        rollbackBinaryPath,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                return false;
+            }
+        }
+
+        private string? ResolveRollbackBinaryPath(
+            PlatformServiceOptions platformOptions,
+            string? previousVersion,
+            bool isWindows)
+        {
+            // 优先使用当前配置中已存在、仍在运行的上一个版本可执行文件。
+            if (!string.IsNullOrWhiteSpace(platformOptions.BinaryPath)
+                && File.Exists(platformOptions.BinaryPath))
+            {
+                return Path.GetFullPath(platformOptions.BinaryPath);
+            }
+
+            // 配置路径缺失时，尝试从上一个版本目录中查找。
+            if (!string.IsNullOrWhiteSpace(previousVersion))
+            {
+                try
+                {
+                    string previousDirectory = archiveExtractor.ResolveExtractDirectory(previousVersion);
+                    if (Directory.Exists(previousDirectory))
+                    {
+                        return FindExecutable(previousDirectory, platformOptions, isWindows);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException
+                    or UnauthorizedAccessException
+                    or InvalidOperationException
+                    or ArgumentException)
+                {
+                    logger.LogWarning(
+                        ex,
+                        "解析上一个版本目录失败，无法通过版本目录回滚: PreviousVersion={PreviousVersion}",
+                        previousVersion);
+                }
+            }
+
+            return null;
+        }
+
+        private async Task RollbackServiceAsync(
+            IServiceManager serviceManager,
+            PlatformServiceOptions platformOptions,
+            string? rollbackBinaryPath,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(rollbackBinaryPath) || !File.Exists(rollbackBinaryPath))
+            {
+                logger.LogError(
+                    "无法回滚服务 '{Name}'：未找到上一个版本的可执行文件。",
+                    platformOptions.Name);
+                return;
+            }
+
+            logger.LogWarning(
+                "开始将服务 '{Name}' 回滚到上一个版本: BinaryPath={BinaryPath}",
+                platformOptions.Name,
+                rollbackBinaryPath);
+
+            platformOptions.BinaryPath = rollbackBinaryPath;
+            try
+            {
+                WriteBinaryPathToAppSettings(rollbackBinaryPath);
+            }
+            catch (Exception ex) when (ex is IOException
+                or UnauthorizedAccessException
+                or InvalidOperationException)
+            {
+                logger.LogError(ex, "回滚 appsettings.json 中的 BinaryPath 失败");
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                EnsureExecutablePermission(rollbackBinaryPath);
+            }
+
+            try
+            {
+                ServiceInfo? existing = await serviceManager.GetAsync(platformOptions.Name, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (existing is not null)
+                {
+                    await serviceManager.DeleteAsync(platformOptions.Name, force: true, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                ServiceCreateOptions rollbackOptions = platformOptions.ToCreateOptions();
+                ServiceInfo recreated = await serviceManager.CreateAsync(rollbackOptions, cancellationToken)
+                    .ConfigureAwait(false);
+
+                logger.LogInformation(
+                    "服务 '{Name}' 已回滚到上一个版本: BinaryPath={BinaryPath}",
+                    recreated.Name,
+                    rollbackBinaryPath);
+
+                try
+                {
+                    await serviceManager.StartAsync(recreated.Name, StartTimeout, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    logger.LogInformation("回滚后的服务 '{Name}' 已启动。", recreated.Name);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception startEx)
+                {
+                    logger.LogError(
+                        startEx,
+                        "服务 '{Name}' 已回滚创建，但启动失败",
+                        recreated.Name);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(
+                    ex,
+                    "回滚服务 '{Name}' 失败",
+                    platformOptions.Name);
             }
         }
 

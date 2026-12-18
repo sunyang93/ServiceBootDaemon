@@ -30,5 +30,11 @@ namespace ServiceBootDaemon.Options
 
         /// <summary>单次下载超时时间（秒），默认 300 秒。超时后放弃本次下载，不自动重试。</summary>
         public int DownloadTimeoutSeconds { get; set; } = 300;
+
+        /// <summary>S3 连续失败多少次后打开熔断器，默认 3 次。</summary>
+        public int CircuitBreakerFailureThreshold { get; set; } = 3;
+
+        /// <summary>熔断器打开后等待多少秒再允许半开探测，默认 60 秒。</summary>
+        public int CircuitBreakerOpenSeconds { get; set; } = 60;
     }
 }

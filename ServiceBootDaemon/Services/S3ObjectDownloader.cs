@@ -14,6 +14,7 @@ namespace ServiceBootDaemon.Services
         ILogger<S3ObjectDownloader> logger)
     {
         private const string VersionRecordFileName = ".latest-version";
+        private const string DeployedVersionRecordFileName = ".deployed-version";
 
         public string ResolveDownloadDirectory()
         {
@@ -48,14 +49,36 @@ namespace ServiceBootDaemon.Services
 
         public string? ReadRecordedVersion()
         {
-            var recordPath = Path.Combine(ResolveDownloadDirectory(), VersionRecordFileName);
-            if (!File.Exists(recordPath))
-            {
-                return null;
-            }
+            return ReadVersionRecord(VersionRecordFileName);
+        }
 
-            var content = File.ReadAllText(recordPath).Trim();
-            return string.IsNullOrEmpty(content) ? null : content;
+        /// <summary>
+        /// 读取当前已成功部署的服务版本号；从未成功部署过时返回 null。
+        /// </summary>
+        public string? ReadDeployedVersion()
+        {
+            return ReadVersionRecord(DeployedVersionRecordFileName);
+        }
+
+        /// <summary>
+        /// 仅在服务成功创建并启动后调用，记录当前部署的服务版本号。
+        /// </summary>
+        public void MarkVersionAsDeployed(string version)
+        {
+            try
+            {
+                var directory = ResolveDownloadDirectory();
+                Directory.CreateDirectory(directory);
+                SaveVersionRecord(version, directory, DeployedVersionRecordFileName);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogError(
+                    ex,
+                    "写入当前部署版本记录失败: Version={Version}, Directory={Directory}",
+                    version,
+                    ResolveDownloadDirectory());
+            }
         }
 
         public async Task<string> DownloadAsync(ArtifactObject artifact, CancellationToken cancellationToken)
@@ -130,9 +153,26 @@ namespace ServiceBootDaemon.Services
             return Path.Combine(ResolveDownloadDirectory(), fileName);
         }
 
+        private string? ReadVersionRecord(string fileName)
+        {
+            var recordPath = Path.Combine(ResolveDownloadDirectory(), fileName);
+            if (!File.Exists(recordPath))
+            {
+                return null;
+            }
+
+            var content = File.ReadAllText(recordPath).Trim();
+            return string.IsNullOrEmpty(content) ? null : content;
+        }
+
         private void SaveRecordedVersion(string version, string directory)
         {
-            var recordPath = Path.Combine(directory, VersionRecordFileName);
+            SaveVersionRecord(version, directory, VersionRecordFileName);
+        }
+
+        private void SaveVersionRecord(string version, string directory, string fileName)
+        {
+            var recordPath = Path.Combine(directory, fileName);
             var tempPath = $"{recordPath}.{Guid.NewGuid():N}.tmp";
 
             try
