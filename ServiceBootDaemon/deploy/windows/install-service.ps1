@@ -42,4 +42,4 @@ Start-Service -Name $ServiceName
 Get-Service -Name $ServiceName
 
 Write-Host "服务 $ServiceName 已安装并启动。"
-Write-Host "日志可在“事件查看器 -> Windows 日志 -> 应用程序”中查看（来源：$ServiceName）。"
+Write-Host "日志位于可执行文件同目录下的 logs 文件夹（log-YYYYMMDD.json）。"

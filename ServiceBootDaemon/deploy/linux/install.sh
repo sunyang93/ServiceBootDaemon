@@ -30,7 +30,9 @@ fi
 install -d -m 0755 "$INSTALL_DIR"
 cp -a "$SOURCE_DIR"/. "$INSTALL_DIR"/
 chmod +x "$INSTALL_DIR/ServiceBootDaemon"
-chown -R root:root "$INSTALL_DIR"
+# 运行账户需要写入 appsettings.json（更新 BinaryPath）以及 Package、Service、logs 目录。
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0755 "$INSTALL_DIR/logs"
+chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR"
 
 install -m 0644 "$SCRIPT_DIR/${SERVICE_NAME}.service" "$UNIT_FILE"
 
@@ -40,4 +42,4 @@ systemctl restart "$SERVICE_NAME"
 
 echo "服务 ${SERVICE_NAME} 已安装并启动。"
 systemctl --no-pager --full status "$SERVICE_NAME" || true
-echo "查看日志：journalctl -u ${SERVICE_NAME} -f"
+echo "查看日志：tail -f ${INSTALL_DIR}/logs/log-*.json"

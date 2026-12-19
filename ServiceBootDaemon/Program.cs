@@ -1,6 +1,8 @@
 using Amazon.Runtime;
 using Amazon.S3;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Options;
+using Serilog;
 using ServiceBootDaemon.Options;
 using ServiceBootDaemon.Services;
 
@@ -10,18 +12,32 @@ namespace ServiceBootDaemon
     {
         public static void Main(string[] args)
         {
+            // Windows 服务启动时默认工作目录为 System32，
+            // 切换到程序目录，确保 appsettings.json、日志及相对部署目录都基于程序目录解析。
+            if (OperatingSystem.IsWindows() && WindowsServiceHelpers.IsWindowsService())
+            {
+                Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            }
+
             var builder = Host.CreateApplicationBuilder(args);
 
-            // Windows 服务支持：作为 Windows 服务运行时使用 WindowsServiceLifetime，
-            // 并自动将日志写入 Windows 事件日志。
+            // Windows 服务支持：作为 Windows 服务运行时使用 WindowsServiceLifetime。
             builder.Services.AddWindowsService(options =>
             {
                 options.ServiceName = "ServiceBootDaemon";
             });
 
-            // Linux systemd 支持：在 systemd 下运行时使用 SystemdLifetime，
-            // 并自动将日志写入 systemd journal。
+            // Linux systemd 支持：在 systemd 下运行时使用 SystemdLifetime 并通过 Type=notify 上报就绪状态。
             builder.Services.AddSystemd();
+
+            // 使用 Serilog 统一日志输出：控制台 + 按天滚动的 JSON 文件。
+            // 具体 Sink、级别和保留策略均由 appsettings.json 的 Serilog 节配置。
+            builder.Logging.ClearProviders();
+            // 由 Serilog 统一决定日志级别，避免默认 Logging 过滤器提前截断日志。
+            builder.Logging.SetMinimumLevel(LogLevel.Trace);
+            builder.Services.AddSerilog((services, loggerConfiguration) => loggerConfiguration
+                .ReadFrom.Configuration(builder.Configuration)
+                .ReadFrom.Services(services));
 
             builder.Services
                 .AddOptions<S3Options>()
@@ -87,6 +103,11 @@ namespace ServiceBootDaemon
                 .ValidateOnStart();
 
             builder.Services
+                .AddOptions<PackageMonitorOptions>()
+                .Bind(builder.Configuration.GetSection(PackageMonitorOptions.SectionName))
+                .ValidateOnStart();
+
+            builder.Services
                 .AddOptions<ServiceMonitorOptions>()
                 .Bind(builder.Configuration.GetSection(ServiceMonitorOptions.SectionName))
                 .Validate(o => o.CheckIntervalSeconds > 0, "ServiceMonitor:CheckIntervalSeconds 必须大于 0")
@@ -95,7 +116,7 @@ namespace ServiceBootDaemon
             builder.Services
                 .AddOptions<ZenohOptions>()
                 .Bind(builder.Configuration.GetSection(ZenohOptions.SectionName))
-                .Validate(o => !string.IsNullOrWhiteSpace(o.AppSettingKeyExpression), "Zenoh:KeyExpression 不能为空")
+                .Validate(o => !string.IsNullOrWhiteSpace(o.AppSettingKeyExpression), "Zenoh:AppSettingKeyExpression 不能为空")
                 .Validate(o => !string.IsNullOrWhiteSpace(o.ProcessInfoKeyExpression), "Zenoh:ProcessInfoKeyExpression 不能为空")
                 .Validate(o => !string.IsNullOrWhiteSpace(o.LivelinessKeyExpression), "Zenoh:LivelinessKeyExpression 不能为空")
                 .ValidateOnStart();
@@ -109,8 +130,19 @@ namespace ServiceBootDaemon
             builder.Services.AddHostedService<ServiceMonitorWorker>();
             builder.Services.AddHostedService<ZenohQueryableWorker>();
 
-            var host = builder.Build();
-            host.Run();
+            using var host = builder.Build();
+
+            try
+            {
+                host.Run();
+            }
+            catch (Exception ex)
+            {
+                host.Services
+                    .GetRequiredService<ILogger<Program>>()
+                    .LogCritical(ex, "ServiceBootDaemon 异常终止");
+                throw;
+            }
         }
     }
 }

@@ -21,6 +21,7 @@ namespace ServiceBootDaemon
         private static readonly JsonSerializerOptions ProcessInfoJsonOptions = new()
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            WriteIndented = true
         };
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -102,11 +103,6 @@ namespace ServiceBootDaemon
                 string content = File.ReadAllText(configPath, System.Text.Encoding.UTF8);
 
                 query.Reply(keyExpression, content);
-
-                logger.LogDebug(
-                    "已响应 Zenoh 配置查询: Selector={Selector}, ConfigFile={ConfigFile}",
-                    query.Selector,
-                    configPath);
             }
             catch (Exception ex)
             {
@@ -123,10 +119,6 @@ namespace ServiceBootDaemon
                     ProcessInfoJsonOptions);
 
                 query.Reply(keyExpression, json);
-
-                logger.LogDebug(
-                    "已响应 Zenoh 进程信息查询: Selector={Selector}",
-                    query.Selector);
             }
             catch (Exception ex)
             {

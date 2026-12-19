@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# ServiceBootDaemon runtime data (downloaded packages and extracted service files)
+ServiceBootDaemon/Package/
+ServiceBootDaemon/Service/

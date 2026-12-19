@@ -12,10 +12,18 @@ namespace ServiceBootDaemon
         ArchiveExtractor archiveExtractor,
         ServiceInstaller serviceInstaller,
         S3CircuitBreaker circuitBreaker,
-        IOptions<S3Options> options) : BackgroundService
+        IOptions<S3Options> options,
+        IOptions<PackageMonitorOptions> packageMonitorOptions) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
+            if (!packageMonitorOptions.Value.Enabled)
+            {
+                logger.LogInformation(
+                    "PackageMonitorWorker 已禁用（PackageMonitor:Enabled=false），跳过 S3 查询、下载与部署");
+                return;
+            }
+
             var settings = options.Value;
             var queryInterval = TimeSpan.FromSeconds(settings.PollIntervalSeconds);
             var queryTimeout = TimeSpan.FromSeconds(settings.QueryTimeoutSeconds);
@@ -118,20 +126,39 @@ namespace ServiceBootDaemon
                 latest.Size,
                 latest.LastModified);
 
-            if (objectDownloader.IsAlreadyDownloaded(latest))
+            var deployedVersion = objectDownloader.ReadDeployedVersion();
+            var alreadyDownloaded = objectDownloader.IsAlreadyDownloaded(latest);
+            var extractDirectory = archiveExtractor.ResolveExtractDirectory(latest.VersionText);
+
+            if (alreadyDownloaded
+                && string.Equals(deployedVersion, latest.VersionText, StringComparison.Ordinal)
+                && Directory.Exists(extractDirectory))
             {
                 circuitBreaker.RecordSuccess();
                 logger.LogInformation(
-                    "本地已记录该版本且文件完整，无需下载: Version={Version}",
+                    "本地已下载并部署该版本且文件完整，无需处理: Version={Version}",
                     latest.VersionText);
                 return;
             }
 
             var recordedVersion = objectDownloader.ReadRecordedVersion();
-            logger.LogInformation(
-                "检测到版本变化（升级或回滚），开始下载: 本地记录={RecordedVersion}, 远端最高={LatestVersion}",
-                recordedVersion ?? "(无)",
-                latest.VersionText);
+            if (alreadyDownloaded)
+            {
+                // 下载成功但解压/服务创建失败（或部署记录缺失、解压目录丢失）时，
+                // 下一周期继续尝试解压与部署，而不是因为已下载而永久跳过。
+                logger.LogInformation(
+                    "版本 {Version} 已下载但尚未部署成功或解压目录缺失，跳过网络下载并重试部署: DeployedVersion={DeployedVersion}, ExtractDirectory={ExtractDirectory}",
+                    latest.VersionText,
+                    deployedVersion ?? "(无)",
+                    extractDirectory);
+            }
+            else
+            {
+                logger.LogInformation(
+                    "检测到版本变化（升级或回滚），开始下载: 本地记录={RecordedVersion}, 远端最高={LatestVersion}",
+                    recordedVersion ?? "(无)",
+                    latest.VersionText);
+            }
 
             using var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             downloadCts.CancelAfter(downloadTimeout);
@@ -176,7 +203,7 @@ namespace ServiceBootDaemon
 
                 bool serviceReady = await serviceInstaller.EnsureServiceCreatedAsync(
                     latest.VersionText,
-                    recordedVersion,
+                    deployedVersion,
                     stoppingToken);
 
                 if (serviceReady)
